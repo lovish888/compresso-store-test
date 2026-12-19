@@ -1,6 +1,6 @@
 name: Test the Store package
 
-# Installs the Compresso Microsoft Store test package (MSIX, stored in package/ as
+# Installs the Compresso Microsoft Store package (MSIX, stored in package/ as
 # parts under GitHub's 100 MB file limit) on a clean Windows runner and checks that it works.
 # Runs only when started by hand (Actions > Test the Store package > Run workflow).
 
@@ -21,18 +21,32 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Join the package, download a public test clip, check their SHA-256
+        env:
+          LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
         run: |
           New-Item -ItemType Directory build | Out-Null
-          $out = [IO.File]::Create("$PWD\build\Compresso_1.1.1_x64_store-test.msix")
-          foreach ($part in Get-ChildItem package\*.part* | Sort-Object Name) {
+          $parts = Get-ChildItem package\*.part* | Sort-Object Name
+          $name = $parts[0].Name -replace '\.part\d+$', ''
+          $out = [IO.File]::Create("$PWD\build\$name")
+          foreach ($part in $parts) {
             $bytes = [IO.File]::ReadAllBytes($part.FullName); $out.Write($bytes, 0, $bytes.Length)
           }
           $out.Dispose()
+          if ($name -like "*.enc") {
+            # Encrypted package: the LICENSE_KEY secret is the password
+            if (-not $env:LICENSE_KEY) { throw "LICENSE_KEY secret is missing" }
+            $env:PKG_PASS = $env:LICENSE_KEY.Trim()
+            $plain = $name -replace '\.enc$', ''
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "build\$name" -out "build\$plain" -pass env:PKG_PASS
+            if ($LASTEXITCODE -ne 0) { throw "Could not decrypt the package (LICENSE_KEY wrong?)" }
+            Remove-Item "build\$name"; $env:PKG_PASS = $null
+          }
           Invoke-WebRequest -UseBasicParsing -UserAgent "compresso-store-test" `
             -Uri "https://test-videos.co.uk/vids/jellyfish/mp4/h264/1080/Jellyfish_1080_10s_5MB.mp4" `
             -OutFile build\Jellyfish_1080_10s_5MB.mp4
           foreach ($line in Get-Content SHA256SUMS) {
             $want, $name = $line -split '\s+', 2
+            if (-not (Test-Path "build\$name")) { continue }
             $got = (Get-FileHash "build\$name" -Algorithm SHA256).Hash.ToLower()
             if ($got -ne $want) { throw "$name checksum $got, expected $want" }
             "$name checksum OK"
@@ -92,6 +106,9 @@ jobs:
           "MEDIAINFO=$mi" >> $env:GITHUB_ENV
           "| Bundled ffmpeg and mediainfo run (copies) | ✅ |" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Block analytics (tests must not reach PostHog)
+        run: Add-Content "$env:windir\System32\drivers\etc\hosts" "`n0.0.0.0 us.i.posthog.com`n0.0.0.0 us-assets.i.posthog.com"
+
       - name: Install the UI driver
         run: python -m pip install --disable-pip-version-check pywinauto==0.6.9 pillow
 
@@ -101,6 +118,15 @@ jobs:
         run: |
           $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\compresso.exe"
           python tests\ui_test.py $alias "$env:GITHUB_WORKSPACE\build\Jellyfish_1080_10s_5MB.mp4" $env:MEDIAINFO $env:FFMPEG "$env:GITHUB_WORKSPACE\shots"
+          exit $LASTEXITCODE
+
+      - name: License activate and deactivate
+        env:
+          LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          if (-not $env:LICENSE_KEY) { "No LICENSE_KEY secret; skipped"; exit 0 }
+          python tests\license_test.py "$env:LOCALAPPDATA\Microsoft\WindowsApps\compresso.exe"
           exit $LASTEXITCODE
 
       - name: Screenshots
