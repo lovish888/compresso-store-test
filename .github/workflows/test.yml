@@ -1,7 +1,7 @@
 name: Test the Store package
 
-# Installs the Compresso Microsoft Store test package (MSIX, from this repo's
-# release "test-1.1.1") on a clean Windows runner and checks that it works.
+# Installs the Compresso Microsoft Store test package (MSIX, stored in package/ as
+# parts under GitHub's 100 MB file limit) on a clean Windows runner and checks that it works.
 # Runs only when started by hand (Actions > Test the Store package > Run workflow).
 
 on:
@@ -20,11 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download the package and a public test clip, check their SHA-256
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Join the package, download a public test clip, check their SHA-256
         run: |
-          gh release download test-1.1.1 --pattern "*.msix" --dir build
+          New-Item -ItemType Directory build | Out-Null
+          $out = [IO.File]::Create("$PWD\build\Compresso_1.1.1_x64_store-test.msix")
+          foreach ($part in Get-ChildItem package\*.part* | Sort-Object Name) {
+            $bytes = [IO.File]::ReadAllBytes($part.FullName); $out.Write($bytes, 0, $bytes.Length)
+          }
+          $out.Dispose()
           Invoke-WebRequest -UseBasicParsing -UserAgent "compresso-store-test" `
             -Uri "https://test-videos.co.uk/vids/jellyfish/mp4/h264/1080/Jellyfish_1080_10s_5MB.mp4" `
             -OutFile build\Jellyfish_1080_10s_5MB.mp4
