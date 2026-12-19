@@ -1,5 +1,5 @@
 # compresso-store-test
 
-Windows install test for the Compresso Microsoft Store package. Testing only; no source code.
+End-to-end tests for Compresso's Windows (website and Microsoft Store) and Mac builds. Testing only; no source code.
 
-Run: Actions > Test the Store package > Run workflow.
+Run: Actions > Test suite > Run workflow.

@@ -1,0 +1,277 @@
+name: Test suite
+
+# The full end-to-end suite (tests/e2e/e2e.py, 31 cases in 5 shards) on the
+# website MSI, the Microsoft Store MSIX and the Mac DMG, each on clean runners.
+# Packages come from package/<msi|store|mac>/ (encrypted, the LICENSE_KEY
+# secret is the password); the MSI and DMG fall back to the live downloads.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version the packages must report
+        required: true
+        default: "1.1.1"
+      label:
+        description: What is being tested (shown in the run name), e.g. a PR
+        required: false
+        default: ""
+
+run-name: Test suite ${{ inputs.version }} ${{ inputs.label }}
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  MSI_URL: https://www.compresso.xyz/archives/compresso-windows.msi
+  DMG_URL: https://www.compresso.xyz/archives/compresso-mac.dmg
+
+jobs:
+  clips:
+    uses: ./.github/workflows/clips.yml
+
+  windows:
+    name: windows ${{ matrix.kind }} (${{ matrix.shard }})
+    needs: clips
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # License shards activate the real key: one at a time per package, so
+    # runs never go over the key's activation limit
+    concurrency:
+      group: ${{ matrix.shard == 'license' && format('e2e-license-{0}', matrix.kind) || format('e2e-{0}-{1}-{2}', github.run_id, matrix.kind, matrix.shard) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [msi, store]
+        shard: [images, videos, phone, folders, license]
+        include:
+          - { shard: images, steps: "images,settings", media: "images,settings" }
+          - { shard: videos, steps: "videos", media: "videos" }
+          - { shard: phone, steps: "phone", media: "phone" }
+          - { shard: folders, steps: "free-limit,folder,folder-limit,scan-stop,stop", media: "free-limit,album,huge,many,stop" }
+          # Uses up the free trial first, so Pro is tested on a used-up trial
+          - { shard: license, steps: "trial,license,deactivate", media: "one,pro" }
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      KIND: ${{ matrix.kind }}
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the package
+        env:
+          LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+        run: |
+          python -m pip install --disable-pip-version-check -q cryptography
+          python tests\get_package.py $env:KIND build $(if ($env:KIND -eq 'msi') { $env:MSI_URL } else { '' })
+          if ($LASTEXITCODE -ne 0) { throw "Could not get the package" }
+
+      - name: Block analytics (tests must not reach PostHog)
+        run: Add-Content "$env:windir\System32\drivers\etc\hosts" "`n0.0.0.0 us.i.posthog.com`n0.0.0.0 us-assets.i.posthog.com"
+
+      - name: "Case 28: install"
+        run: |
+          if ($env:KIND -eq 'msi') {
+            $msi = (Get-ChildItem build\*.msi)[0].FullName
+            $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "msiexec exit $($p.ExitCode)" }
+            $exe = Get-ChildItem "C:\Program Files\Compresso", "C:\Program Files (x86)\Compresso", "$env:LOCALAPPDATA\Programs\Compresso" -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'ffmpeg|mediainfo|uninstall' } | Select-Object -First 1
+            if (-not $exe) { throw "Installed app not found" }
+            "APP_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+            "APP_DIR=$($exe.DirectoryName)" >> $env:GITHUB_ENV
+          } else {
+            # Unsigned like a Store upload: sign a copy with a throwaway
+            # certificate for the same publisher and trust it
+            $msix = (Get-ChildItem build\*.msix)[0].FullName
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($msix)
+            [xml]$m = (New-Object IO.StreamReader($zip.GetEntry("AppxManifest.xml").Open())).ReadToEnd()
+            $zip.Dispose()
+            $id = $m.Package.Identity
+            $cert = New-SelfSignedCertificate -Type Custom -Subject $id.Publisher -KeyUsage DigitalSignature `
+              -FriendlyName "Compresso test" -CertStoreLocation Cert:\CurrentUser\My `
+              -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+            Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
+            Import-Certificate -FilePath "$env:RUNNER_TEMP\test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+            $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending)[0].FullName
+            & $signtool sign /fd SHA256 /sha1 $cert.Thumbprint $msix | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Signing failed" }
+            Add-AppxPackage -Path $msix
+            $pkg = Get-AppxPackage -Name $id.Name
+            if (-not $pkg) { throw "Package not installed" }
+            "APP_EXE=$env:LOCALAPPDATA\Microsoft\WindowsApps\compresso.exe" >> $env:GITHUB_ENV
+            "APP_DIR=$($pkg.InstallLocation)" >> $env:GITHUB_ENV
+            "PKG_VERSION=$($pkg.Version)" >> $env:GITHUB_ENV
+          }
+          if ($env:SHARD -eq 'images') { "| 28 | Installs ($env:KIND) | ✅ |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+
+      - name: "Case 29: the installed version"
+        run: |
+          if ($env:KIND -eq 'msi') {
+            $installed = Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Compresso*" } | Select-Object -First 1
+            $v = $installed.DisplayVersion; $want = $env:VERSION
+          } else {
+            $v = $env:PKG_VERSION; $want = "$env:VERSION.0"
+          }
+          "Installed version: $v"
+          if ($v -ne $want) { throw "Installed version $v, expected $want" }
+          if ($env:SHARD -eq 'images') { "| 29 | Installed version is $want | ✅ |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+
+      - name: "Case 31: bundled ffmpeg and mediainfo run"
+        run: |
+          $ff = (Get-ChildItem $env:APP_DIR -Filter ffmpeg.exe -Recurse | Select-Object -First 1).FullName
+          $mi = (Get-ChildItem $env:APP_DIR -Filter mediainfo.exe -Recurse | Select-Object -First 1).FullName
+          if (-not $ff -or -not $mi) { throw "ffmpeg.exe or mediainfo.exe missing from the install" }
+          if ($env:KIND -eq 'store') {
+            # Windows only lets the package's own processes start programs in
+            # WindowsApps; the tests use copies (the app's own use is tested by the cases)
+            $tools = New-Item -ItemType Directory "$env:RUNNER_TEMP\tools" -Force
+            Copy-Item $ff, $mi $tools
+            $ff = Join-Path $tools ffmpeg.exe; $mi = Join-Path $tools mediainfo.exe
+          }
+          (& $ff -hide_banner -version)[0]
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg does not run" }
+          & $mi --Version
+          if ($LASTEXITCODE -ne 0) { throw "mediainfo does not run" }
+          "FFMPEG=$ff" >> $env:GITHUB_ENV
+          "MEDIAINFO=$mi" >> $env:GITHUB_ENV
+          if ($env:SHARD -eq 'images') { "| 31 | Bundled ffmpeg and mediainfo run | ✅ |" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+
+      - name: Restore the test clips
+        uses: actions/cache/restore@v4
+        with:
+          path: e2e-clips
+          key: e2e-clips-win-${{ hashFiles('tests/e2e/clips.py') }}
+          fail-on-cache-miss: true
+
+      - name: Make the test media
+        run: |
+          # Windows Defender scanning every new test file slows this down a lot
+          Add-MpPreference -ExclusionPath C:\e2e, "$env:USERPROFILE\Downloads"
+          python tests/e2e/media.py $env:FFMPEG C:\e2e windows e2e-clips "${{ matrix.media }}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not make the test media" }
+
+      - name: Install the UI driver
+        run: python -m pip install --disable-pip-version-check -q pywinauto==0.6.9 pillow
+
+      - name: Cases through the UI (${{ matrix.shard }})
+        env:
+          E2E_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          python tests/e2e/e2e.py --app $env:APP_EXE --media C:\e2e --out "$env:GITHUB_WORKSPACE\out" --ffmpeg $env:FFMPEG --mediainfo $env:MEDIAINFO --version $env:VERSION --only "${{ matrix.steps }}" --shard "$env:KIND $env:SHARD"
+          exit $LASTEXITCODE
+
+      - name: Upload screenshots and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-windows-${{ matrix.kind }}-${{ matrix.shard }}
+          path: out/
+          if-no-files-found: ignore
+
+  mac:
+    name: mac (${{ matrix.shard }})
+    needs: clips
+    runs-on: macos-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ${{ matrix.shard == 'license' && 'e2e-license-mac' || format('e2e-{0}-{1}-mac', github.run_id, matrix.shard) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: images, steps: "images,settings", media: "images,settings" }
+          - { shard: videos, steps: "videos", media: "videos" }
+          - { shard: phone, steps: "phone", media: "phone" }
+          - { shard: folders, steps: "free-limit,folder,folder-limit,scan-stop,stop", media: "free-limit,album,huge,many,stop" }
+          - { shard: license, steps: "trial,license,deactivate", media: "one,pro" }
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the package
+        env:
+          LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+        run: |
+          if ls package/mac/*.part* > /dev/null 2>&1; then
+            python3 -m pip install -q --user --break-system-packages cryptography 2>/dev/null || python3 -m pip install -q cryptography
+          fi
+          SRC=$(python3 tests/get_package.py mac build "$DMG_URL")
+          # Pull-request builds are not signed or notarized; the live DMG is
+          echo "FAST=$([ "$SRC" = repo ] && echo true || echo false)" >> "$GITHUB_ENV"
+
+      - name: Block analytics (tests must not reach PostHog)
+        run: printf '\n0.0.0.0 us.i.posthog.com\n0.0.0.0 us-assets.i.posthog.com\n' | sudo tee -a /etc/hosts > /dev/null
+
+      - name: "Cases 28-30: install; version, signature, notarization, universal binary"
+        run: |
+          mkdir -p out
+          DMG=$(ls build/*.dmg | head -1)
+          [ "$FAST" = true ] || xcrun stapler validate "$DMG"
+          hdiutil attach "$DMG" -nobrowse -mountpoint /Volumes/Compresso
+          cp -R /Volumes/Compresso/*.app /Applications/
+          hdiutil detach /Volumes/Compresso
+          APP=$(ls -d /Applications/Compresso*.app | head -1)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          V=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString)
+          echo "App version: $V"
+          [ "$V" = "$VERSION" ] || { echo "App version $V, expected $VERSION"; exit 1; }
+          if [ "$FAST" = true ]; then
+            echo "Pull-request build: not signed or notarized (case 30 runs on releases)"
+            [ "$SHARD" != images ] || { echo "| 28 | DMG installs | ✅ |"; echo "| 29 | App version is $VERSION | ✅ |"
+              echo "| 30 | Signature, notarization, universal binary | ➖ release builds only |"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl --assess --type execute --verbose=4 "$APP"
+          FAIL=0
+          for b in "$APP/Contents/MacOS/"* $(find "$APP/Contents/Resources" -name ffmpeg -o -name mediainfo); do
+            ARCHS=$(lipo -archs "$b"); echo "$b: $ARCHS"
+            case "$ARCHS" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "Not universal: $b"; FAIL=1;; esac
+          done
+          [ $FAIL = 0 ]
+          [ "$SHARD" != images ] || {
+            echo "| 28 | DMG installs | ✅ |"
+            echo "| 29 | App version is $VERSION | ✅ |"
+            echo "| 30 | Signed, notarized (stapled), Gatekeeper accepts it, universal binaries | ✅ |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Case 31: bundled ffmpeg and mediainfo run"
+        run: |
+          FF=$(find "$APP/Contents/Resources" -name ffmpeg | head -1)
+          MI=$(find "$APP/Contents/Resources" -name mediainfo | head -1)
+          "$FF" -hide_banner -version | head -1
+          "$MI" --Version
+          echo "FFMPEG=$FF" >> "$GITHUB_ENV"
+          echo "MEDIAINFO=$MI" >> "$GITHUB_ENV"
+          [ "$SHARD" != images ] || echo "| 31 | Bundled ffmpeg and mediainfo run | ✅ |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore the test clips
+        uses: actions/cache/restore@v4
+        with:
+          path: e2e-clips
+          key: e2e-clips-${{ hashFiles('tests/e2e/clips.py') }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Make the test media
+        run: python3 tests/e2e/media.py "$FFMPEG" "$HOME/e2e-media" mac e2e-clips "${{ matrix.media }}"
+
+      - name: Cases through the UI (${{ matrix.shard }})
+        env:
+          E2E_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+        run: |
+          python3 tests/e2e/e2e.py --app "$APP" --media "$HOME/e2e-media" --out "$GITHUB_WORKSPACE/out" --ffmpeg "$FFMPEG" --mediainfo "$MEDIAINFO" --version "$VERSION" --only "${{ matrix.steps }}" --shard "$SHARD"
+
+      - name: Upload screenshots and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-mac-${{ matrix.shard }}
+          path: out/
+          if-no-files-found: ignore
