@@ -78,10 +78,17 @@ jobs:
         run: |
           $ff = Join-Path $env:APP_DIR "resources\ffmpeg.exe"
           $mi = Join-Path $env:APP_DIR "resources\mediainfo.exe"
-          (& $ff -hide_banner -version)[0]
-          if ($LASTEXITCODE -ne 0) { throw "ffmpeg does not run" }
-          & $mi --Version
-          if ($LASTEXITCODE -ne 0) { throw "mediainfo does not run" }
+          # PowerShell's & can't redirect output of programs under WindowsApps,
+          # so start them through .NET with UseShellExecute off (as the app does).
+          function Run($exe, $arg) {
+            $psi = New-Object Diagnostics.ProcessStartInfo $exe, $arg
+            $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true
+            $p = [Diagnostics.Process]::Start($psi); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "$exe exited with $($p.ExitCode)" }
+            ($out -split "`n")[0..1] -join "`n"
+          }
+          Run $ff "-hide_banner -version"
+          Run $mi "--Version"
           "FFMPEG=$ff" >> $env:GITHUB_ENV
           "MEDIAINFO=$mi" >> $env:GITHUB_ENV
           "| Bundled ffmpeg and mediainfo run | ✅ |" >> $env:GITHUB_STEP_SUMMARY
