@@ -58,19 +58,16 @@ jobs:
       matrix:
         kind: ${{ fromJSON(inputs.windows) }}
         shard: ${{ fromJSON(inputs.shards) }}
-        include:
-          - { shard: images, steps: "images,settings", media: "images,settings" }
-          - { shard: videos, steps: "videos", media: "videos" }
-          - { shard: phone, steps: "phone", media: "phone" }
-          - { shard: folders, steps: "free-limit,folder,folder-limit,scan-stop,stop", media: "free-limit,album,huge,many,stop" }
-          # Uses up the free trial first, so Pro is tested on a used-up trial
-          - { shard: license, steps: "trial,license,deactivate", media: "one,pro" }
     defaults:
       run:
         shell: pwsh
     env:
       KIND: ${{ matrix.kind }}
       SHARD: ${{ matrix.shard }}
+      # What each shard runs, and the test media it needs (the license shard
+      # uses up the free trial first, so Pro is tested on a used-up trial)
+      STEPS: ${{ fromJSON('{"images":"images,settings","videos":"videos","phone":"phone","folders":"free-limit,folder,folder-limit,scan-stop,stop","license":"trial,license,deactivate"}')[matrix.shard] }}
+      MEDIA: ${{ fromJSON('{"images":"images,settings","videos":"videos","phone":"phone","folders":"free-limit,album,huge,many,stop","license":"one,pro"}')[matrix.shard] }}
     steps:
       - uses: actions/checkout@v4
 
@@ -164,7 +161,7 @@ jobs:
         run: |
           # Windows Defender scanning every new test file slows this down a lot
           Add-MpPreference -ExclusionPath C:\e2e, "$env:USERPROFILE\Downloads"
-          python tests/e2e/media.py $env:FFMPEG C:\e2e windows e2e-clips "${{ matrix.media }}"
+          python tests/e2e/media.py $env:FFMPEG C:\e2e windows e2e-clips "$env:MEDIA"
           if ($LASTEXITCODE -ne 0) { throw "Could not make the test media" }
 
       - name: Install the UI driver
@@ -175,7 +172,7 @@ jobs:
           E2E_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
           PYTHONIOENCODING: utf-8
         run: |
-          python tests/e2e/e2e.py --app $env:APP_EXE --media C:\e2e --out "$env:GITHUB_WORKSPACE\out" --ffmpeg $env:FFMPEG --mediainfo $env:MEDIAINFO --version $env:VERSION --only "${{ matrix.steps }}" --shard "$env:KIND $env:SHARD"
+          python tests/e2e/e2e.py --app $env:APP_EXE --media C:\e2e --out "$env:GITHUB_WORKSPACE\out" --ffmpeg $env:FFMPEG --mediainfo $env:MEDIAINFO --version $env:VERSION --only "$env:STEPS" --shard "$env:KIND $env:SHARD"
           exit $LASTEXITCODE
 
       - name: "Case W1: missing WebView2 runtime"

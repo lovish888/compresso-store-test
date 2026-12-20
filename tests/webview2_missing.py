@@ -28,15 +28,22 @@ subprocess.Popen([sys.argv[1]], env=env)
 found, text = None, ""
 end = time.time() + 45
 while time.time() < end and not found:
-    for w in Desktop(backend="win32").windows(title="Compresso"):
-        t = " ".join(c.window_text() for c in w.descendants())
+    # The message box is a task dialog: its text is only visible to UI Automation
+    for w in Desktop(backend="uia").windows(title="Compresso"):
+        try:
+            t = " ".join([w.window_text()] + [c.window_text() for c in w.descendants()])
+        except Exception:
+            continue
         if "WebView2" in t:
             found, text = w, t
             break
     time.sleep(1)
 
-for w in Desktop(backend="win32").windows(title="Compresso"):
-    print("window:", w.class_name(), [c.window_text() for c in w.descendants()][:10])
+for w in Desktop(backend="uia").windows(title="Compresso"):
+    try:
+        print("window:", w.class_name(), [c.window_text() for c in w.descendants() if c.window_text()][:12])
+    except Exception as e:
+        print("window:", e)
 try:
     from PIL import ImageGrab
     os.makedirs("out", exist_ok=True)
@@ -48,7 +55,7 @@ print(("PASS" if ok else "FAIL"), "W1 Missing WebView2: the app explains it and 
       "" if ok else f"(dialog not found; windows: {[w.window_text() for w in Desktop(backend='win32').windows()][:15]})")
 if found:
     try:
-        found.child_window(title="&No", class_name="Button").click()
+        [c for c in found.descendants(control_type="Button") if c.window_text().replace("&", "") == "No"][0].click_input()
     except Exception:
         found.close()
 time.sleep(2)
