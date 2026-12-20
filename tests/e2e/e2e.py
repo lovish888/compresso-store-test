@@ -497,8 +497,26 @@ class WinUI:
             except Exception:
                 pass
             return None
-        d = wait_until(find, 20, every=0.5)
+        def find_top():  # some systems show the picker as a top-level window
+            try:
+                for w in self.Desktop(backend="uia").windows():
+                    i = w.element_info
+                    if i.process_id == self.proc.pid and i.class_name == "#32770":
+                        return w
+            except Exception:
+                pass
+            return None
+        d = wait_until(lambda: find() or find_top(), 60, every=0.5)
         if not d:
+            try:
+                for w in self.Desktop(backend="uia").windows():
+                    i = w.element_info
+                    log(f"  top window: pid={i.process_id} class={i.class_name!r} title={i.name!r}")
+                for w in self.win.descendants(control_type="Window"):
+                    log(f"  inner window: class={w.element_info.class_name!r} title={w.element_info.name!r}")
+                log(f"  app pid={self.proc.pid}; screen: {self.screen_text()[:600]}")
+            except Exception as e:
+                log(f"  window dump failed: {e}")
             raise Failure("Dialog did not open")
         time.sleep(1.5)
         return d
