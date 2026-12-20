@@ -9,24 +9,37 @@ os.makedirs(out, exist_ok=True)
 parts = sorted(glob.glob(os.path.join("package", kind, "*.part*")))
 
 if parts:
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from cryptography.hazmat.primitives import padding
     key = os.environ.get("LICENSE_KEY", "").strip()
     if not key:
         sys.exit("LICENSE_KEY secret is missing")
     data = b"".join(open(p, "rb").read() for p in parts)
     if data[:8] != b"Salted__":
         sys.exit("Package is not in the expected encrypted format")
-    k = hashlib.pbkdf2_hmac("sha256", key.encode(), data[8:16], 200000, 48)
-    dec = Cipher(algorithms.AES(k[:32]), modes.CBC(k[32:])).decryptor()
-    unpad = padding.PKCS7(128).unpadder()
-    try:
-        plain = unpad.update(dec.update(data[16:]) + dec.finalize()) + unpad.finalize()
-    except ValueError:
-        sys.exit("Could not decrypt the package (wrong LICENSE_KEY?)")
     name = re.sub(r"\.enc\.part\d+$", "", os.path.basename(parts[0]))
     path = os.path.join(out, name)
-    open(path, "wb").write(plain)
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives import padding
+    except ImportError:  # no wheel for this machine: use the openssl command
+        import subprocess, tempfile
+        enc = path + ".enc"
+        open(enc, "wb").write(data)
+        r = subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000",
+                            "-in", enc, "-out", path, "-pass", "env:PKG_PASS"],
+                           env=dict(os.environ, PKG_PASS=key), capture_output=True)
+        os.remove(enc)
+        if r.returncode != 0:
+            sys.exit("Could not decrypt the package (wrong LICENSE_KEY?)")
+        plain = open(path, "rb").read()
+    else:
+        k = hashlib.pbkdf2_hmac("sha256", key.encode(), data[8:16], 200000, 48)
+        dec = Cipher(algorithms.AES(k[:32]), modes.CBC(k[32:])).decryptor()
+        unpad = padding.PKCS7(128).unpadder()
+        try:
+            plain = unpad.update(dec.update(data[16:]) + dec.finalize()) + unpad.finalize()
+        except ValueError:
+            sys.exit("Could not decrypt the package (wrong LICENSE_KEY?)")
+        open(path, "wb").write(plain)
     sums = dict(reversed(l.split(None, 1)) for l in open("SHA256SUMS").read().splitlines() if l.strip()) \
         if os.path.exists("SHA256SUMS") else {}
     want = sums.get(name)

@@ -15,8 +15,12 @@ if os.path.exists(loader):
     import ctypes, shutil
     copy = os.path.join(os.environ.get("RUNNER_TEMP", "."), "WebView2Loader.dll")
     shutil.copy(loader, copy)
-    dll = ctypes.WinDLL(copy)
-    for label, value in (("normal", None), ("override", empty)):
+    try:
+        dll = ctypes.WinDLL(copy)
+    except OSError as e:  # e.g. an Arm64 Python can't load the x64 loader
+        print("loader check skipped:", e)
+        dll = None
+    for label, value in ((("normal", None), ("override", empty)) if dll else ()):
         if value:
             os.environ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = value
         out = ctypes.c_wchar_p()
