@@ -76,6 +76,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # x64 Python on every runner: on Arm64 it runs emulated like the app,
+      # so the UI driver and the app see the screen the same way
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
       - name: Get the package
         env:
           LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
