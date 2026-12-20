@@ -20,6 +20,10 @@ on:
         description: Windows packages to test (JSON list of msi, store)
         required: false
         default: '["msi","store"]'
+      shards:
+        description: Shards to run (JSON list of images, videos, phone, folders, license)
+        required: false
+        default: '["images","videos","phone","folders","license"]'
       mac:
         description: Test the Mac package
         type: boolean
@@ -53,7 +57,7 @@ jobs:
       fail-fast: false
       matrix:
         kind: ${{ fromJSON(inputs.windows) }}
-        shard: [images, videos, phone, folders, license]
+        shard: ${{ fromJSON(inputs.shards) }}
         include:
           - { shard: images, steps: "images,settings", media: "images,settings" }
           - { shard: videos, steps: "videos", media: "videos" }

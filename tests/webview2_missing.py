@@ -8,6 +8,21 @@ from pywinauto import Desktop
 empty = os.path.join(os.environ.get("RUNNER_TEMP", "."), "no-webview2")
 os.makedirs(empty, exist_ok=True)
 env = dict(os.environ, WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=empty)
+
+# Evidence: what the WebView2 loader itself answers, with and without the override
+loader = os.path.join(os.environ.get("APP_DIR", ""), "WebView2Loader.dll")
+if os.path.exists(loader):
+    import ctypes, shutil
+    copy = os.path.join(os.environ.get("RUNNER_TEMP", "."), "WebView2Loader.dll")
+    shutil.copy(loader, copy)
+    dll = ctypes.WinDLL(copy)
+    for label, value in (("normal", None), ("override", empty)):
+        if value:
+            os.environ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = value
+        out = ctypes.c_wchar_p()
+        hr = dll.GetAvailableCoreWebView2BrowserVersionString(None, ctypes.byref(out))
+        print(f"loader ({label}): hr=0x{hr & 0xffffffff:08x} version={out.value!r}")
+    os.environ.pop("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", None)
 subprocess.Popen([sys.argv[1]], env=env)
 
 found, text = None, ""
@@ -20,6 +35,14 @@ while time.time() < end and not found:
             break
     time.sleep(1)
 
+for w in Desktop(backend="win32").windows(title="Compresso"):
+    print("window:", w.class_name(), [c.window_text() for c in w.descendants()][:10])
+try:
+    from PIL import ImageGrab
+    os.makedirs("out", exist_ok=True)
+    ImageGrab.grab().save(os.path.join("out", "w1-webview2-missing.png"))
+except Exception as e:
+    print("screenshot:", e)
 ok = found is not None and "Microsoft" in text
 print(("PASS" if ok else "FAIL"), "W1 Missing WebView2: the app explains it and offers the download",
       "" if ok else f"(dialog not found; windows: {[w.window_text() for w in Desktop(backend='win32').windows()][:15]})")
