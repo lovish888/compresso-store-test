@@ -472,6 +472,9 @@ class WinUI:
                 break
             self.scroll(-5)
             el = self._find(text, exact, last) or el
+        if self._fg_pid() != self.proc.pid:
+            self.clear_overlays()
+            self.focus()
         log(f"click '{text}'")
         el.click_input()
         time.sleep(1)
@@ -487,6 +490,24 @@ class WinUI:
         s = re.sub(r"([{}+^%~()\[\]])", r"{\1}", s)
         self.kb.send_keys(s, with_spaces=True, pause=0.02)
         time.sleep(0.5)
+
+    def clear_overlays(self):
+        """Windows sometimes covers the whole screen with a "Microsoft account" setup
+        window (seen on the Arm64 runner image); it takes every mouse click. Close it."""
+        try:
+            for w in self.Desktop(backend="uia").windows():
+                i = w.element_info
+                if i.class_name == "Windows.UI.Core.CoreWindow" and i.name == "Microsoft account" \
+                        and i.process_id != self.proc.pid:
+                    r = subprocess.run(["tasklist", "/FI", f"PID eq {i.process_id}", "/FO", "CSV", "/NH"],
+                                       capture_output=True, text=True)
+                    exe = r.stdout.split(",")[0].strip('"').lower()
+                    if exe and exe != "explorer.exe":
+                        log(f"closing overlay '{i.name}' ({exe})")
+                        subprocess.run(["taskkill", "/F", "/PID", str(i.process_id)], capture_output=True)
+                        time.sleep(2)
+        except Exception as e:
+            log(f"overlay check failed: {e}")
 
     @staticmethod
     def _fg_pid():
