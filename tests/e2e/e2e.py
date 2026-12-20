@@ -491,21 +491,35 @@ class WinUI:
         self.kb.send_keys(s, with_spaces=True, pause=0.02)
         time.sleep(0.5)
 
+    @staticmethod
+    def _exe(pid):
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        return r.stdout.split(",")[0].strip('"').lower()
+
+    def _overlays(self):
+        out = []
+        for w in self.Desktop(backend="uia").windows():
+            i = w.element_info
+            if i.class_name == "Windows.UI.Core.CoreWindow" and i.process_id != self.proc.pid:
+                exe = self._exe(i.process_id)
+                if exe and exe != "explorer.exe":
+                    out.append((i.process_id, exe, i.name))
+        return out
+
     def clear_overlays(self):
         """Windows sometimes covers the whole screen with a "Microsoft account" setup
-        window (seen on the Arm64 runner image); it takes every mouse click. Close it."""
+        window (seen on the Arm64 runner image, run by wwahost.exe); it takes every
+        mouse click and comes back once when closed. Close it until it stays closed."""
         try:
-            for w in self.Desktop(backend="uia").windows():
-                i = w.element_info
-                if i.class_name == "Windows.UI.Core.CoreWindow" and i.name == "Microsoft account" \
-                        and i.process_id != self.proc.pid:
-                    r = subprocess.run(["tasklist", "/FI", f"PID eq {i.process_id}", "/FO", "CSV", "/NH"],
-                                       capture_output=True, text=True)
-                    exe = r.stdout.split(",")[0].strip('"').lower()
-                    if exe and exe != "explorer.exe":
-                        log(f"closing overlay '{i.name}' ({exe})")
-                        subprocess.run(["taskkill", "/F", "/PID", str(i.process_id)], capture_output=True)
-                        time.sleep(2)
+            for _ in range(8):
+                found = self._overlays()
+                if not found:
+                    return
+                for pid, exe, name in found:
+                    log(f"closing overlay '{name}' ({exe})")
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                time.sleep(4)
+            log(f"overlay still there: {self._overlays()}")
         except Exception as e:
             log(f"overlay check failed: {e}")
 
@@ -553,7 +567,8 @@ class WinUI:
                     pid = ctypes.wintypes.DWORD()
                     u.GetWindowThreadProcessId(h, ctypes.byref(pid))
                     log(f"  window under ({x},{y}): class={buf.value!r} pid={pid.value}")
-                log(f"  foreground pid: {self._fg_pid()}")
+                fg = self._fg_pid()
+                log(f"  foreground: pid={fg} exe={self._exe(fg)}")
             except Exception as e:
                 log(f"  window dump failed: {e}")
             raise Failure("Dialog did not open")

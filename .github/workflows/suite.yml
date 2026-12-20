@@ -178,7 +178,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not make the test media" }
 
       - name: Install the UI driver
-        run: python -m pip install --disable-pip-version-check -q pywinauto==0.6.9 pillow
+        run: |
+          python -m pip install --disable-pip-version-check -q pywinauto==0.6.9 pillow
+          # Turn off Windows' "finish setting up your device" screen, which some runner images show over everything.
+          New-Item -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' | Out-Null
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' ScoobeSystemSettingEnabled 0 -Type DWord
+          exit 0
 
       - name: Cases through the UI (${{ matrix.shard }})
         env:
