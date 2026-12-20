@@ -16,6 +16,15 @@ on:
         description: What is being tested (shown in the run name), e.g. a PR
         required: false
         default: ""
+      windows:
+        description: Windows packages to test (JSON list of msi, store)
+        required: false
+        default: '["msi","store"]'
+      mac:
+        description: Test the Mac package
+        type: boolean
+        required: false
+        default: true
 
 run-name: Test suite ${{ inputs.version }} ${{ inputs.label }}
 
@@ -43,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [msi, store]
+        kind: ${{ fromJSON(inputs.windows) }}
         shard: [images, videos, phone, folders, license]
         include:
           - { shard: images, steps: "images,settings", media: "images,settings" }
@@ -165,6 +174,14 @@ jobs:
           python tests/e2e/e2e.py --app $env:APP_EXE --media C:\e2e --out "$env:GITHUB_WORKSPACE\out" --ffmpeg $env:FFMPEG --mediainfo $env:MEDIAINFO --version $env:VERSION --only "${{ matrix.steps }}" --shard "$env:KIND $env:SHARD"
           exit $LASTEXITCODE
 
+      - name: "Case W1: missing WebView2 runtime"
+        if: ${{ !cancelled() && matrix.shard == 'images' && env.APP_EXE != '' }}
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python tests/webview2_missing.py $env:APP_EXE
+          exit $LASTEXITCODE
+
       - name: Upload screenshots and results
         if: always()
         uses: actions/upload-artifact@v4
@@ -176,6 +193,7 @@ jobs:
   mac:
     name: mac (${{ matrix.shard }})
     needs: clips
+    if: ${{ inputs.mac }}
     runs-on: macos-latest
     timeout-minutes: 30
     concurrency:
