@@ -488,6 +488,13 @@ class WinUI:
         self.kb.send_keys(s, with_spaces=True, pause=0.02)
         time.sleep(0.5)
 
+    @staticmethod
+    def _fg_pid():
+        import ctypes, ctypes.wintypes
+        pid = ctypes.wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(ctypes.windll.user32.GetForegroundWindow(), ctypes.byref(pid))
+        return pid.value
+
     # --- native dialogs
     def _dialog(self):
         def find():
@@ -515,6 +522,17 @@ class WinUI:
                 for w in self.win.descendants(control_type="Window"):
                     log(f"  inner window: class={w.element_info.class_name!r} title={w.element_info.name!r}")
                 log(f"  app pid={self.proc.pid}; screen: {self.screen_text()[:600]}")
+                import ctypes, ctypes.wintypes
+                u = ctypes.windll.user32
+                r = self.win.rectangle()
+                for x, y in (((r.left + r.right) // 2, (r.top + r.bottom) // 2), (r.left + 40, r.top + 15)):
+                    h = u.GetAncestor(u.WindowFromPoint(ctypes.wintypes.POINT(x, y)), 2)
+                    buf = ctypes.create_unicode_buffer(256)
+                    u.GetClassNameW(h, buf, 256)
+                    pid = ctypes.wintypes.DWORD()
+                    u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                    log(f"  window under ({x},{y}): class={buf.value!r} pid={pid.value}")
+                log(f"  foreground pid: {self._fg_pid()}")
             except Exception as e:
                 log(f"  window dump failed: {e}")
             raise Failure("Dialog did not open")

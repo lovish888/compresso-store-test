@@ -180,6 +180,15 @@ jobs:
       - name: Install the UI driver
         run: python -m pip install --disable-pip-version-check -q pywinauto==0.6.9 pillow
 
+      - name: Close runner popups that sit over the desktop
+        run: |
+          # Some runner images open "Microsoft account" setup or "System Properties"
+          # on top of everything; they swallow the test's mouse clicks.
+          Get-Process | Where-Object { $_.MainWindowTitle -in @('Microsoft account', 'System Properties') -and $_.ProcessName -ne 'explorer' } |
+            ForEach-Object { "closing $($_.ProcessName) ($($_.MainWindowTitle))"; Stop-Process -Id $_.Id -Force }
+          Get-Process UserOOBEBroker -ErrorAction SilentlyContinue | ForEach-Object { "closing $($_.ProcessName)"; Stop-Process -Id $_.Id -Force }
+          exit 0
+
       - name: Cases through the UI (${{ matrix.shard }})
         env:
           E2E_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
