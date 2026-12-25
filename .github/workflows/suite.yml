@@ -33,6 +33,11 @@ on:
         type: boolean
         required: false
         default: true
+      mac_signed:
+        description: The Mac package in the repo is a release build (signed, notarized, universal), so case 30 runs
+        type: boolean
+        required: false
+        default: false
 
 run-name: Test suite ${{ inputs.version }} ${{ inputs.label }}
 
@@ -51,6 +56,7 @@ jobs:
   windows:
     name: ${{ matrix.os }} ${{ matrix.kind }} (${{ matrix.shard }})
     needs: clips
+    if: ${{ inputs.windows != '[]' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # License shards activate the real key: one at a time per package, so
@@ -239,8 +245,9 @@ jobs:
             python3 -m pip install -q --user --break-system-packages cryptography 2>/dev/null || python3 -m pip install -q cryptography
           fi
           SRC=$(python3 tests/get_package.py mac build "$DMG_URL")
-          # Pull-request builds are not signed or notarized; the live DMG is
-          echo "FAST=$([ "$SRC" = repo ] && echo true || echo false)" >> "$GITHUB_ENV"
+          # Pull-request builds are not signed or notarized; release builds
+          # (mac_signed) and the live DMG are
+          echo "FAST=$([ "$SRC" = repo ] && [ "${{ inputs.mac_signed }}" != true ] && echo true || echo false)" >> "$GITHUB_ENV"
 
       - name: Block analytics (tests must not reach PostHog)
         run: printf '\n0.0.0.0 us.i.posthog.com\n0.0.0.0 us-assets.i.posthog.com\n' | sudo tee -a /etc/hosts > /dev/null
