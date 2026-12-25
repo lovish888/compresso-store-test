@@ -145,6 +145,17 @@ if want("stop"):
     for i in (2, 3):
         shutil.copy(os.path.join(stop, "long1.mp4"), os.path.join(stop, f"long{i}.mp4"))
 
+# --- Progress screen: a 2-minute real clip (the 10 s piece 12 times, no
+# re-encoding) alone, then with 9 small photos (the free plan's 10 files)
+if want("progress"):
+    pg = folder("progress")
+    run("-stream_loop", "11", "-i", os.path.join(clips, "pieces", "stop.mp4"), "-c", "copy",
+        os.path.join(pg, "long.mp4"))
+    batch = folder("progress-batch")
+    shutil.copy(os.path.join(pg, "long.mp4"), os.path.join(batch, "a-long.mp4"))
+    for i in range(1, 10):
+        image(os.path.join(batch, f"photo{i}.jpg"), 1600, 1200)
+
 # --- Run 5: other quality / size / speed choices
 if want("settings"):
     st = folder("settings")

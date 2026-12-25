@@ -9,6 +9,8 @@ real mouse events.
 Usage: python e2e.py --app <exe or .app> --media <dir> --out <dir>
             --ffmpeg <path> --mediainfo <path> --version <x.y.z>
 Env: E2E_LICENSE_KEY (real license key; the license cases fail without it).
+     E2E_PROGRESS=true: the build has the progress screen that follows the
+     work (percentage, time passed / left); its cases are skipped otherwise.
 The key is never printed: screenshots taken while it's on screen are deleted
 and any text read from the screen is redacted.
 """
@@ -40,6 +42,7 @@ os.makedirs(A.out, exist_ok=True)
 
 KEY = os.environ.get("E2E_LICENSE_KEY", "").strip()
 WRONG_KEY = "COMPRESSO-PRO-E2E-TEST-00000000"
+PROGRESS = os.environ.get("E2E_PROGRESS", "").strip().lower() == "true"
 DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads", "Compresso")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -791,6 +794,11 @@ def record(case, name, ok, detail=""):
     log(("PASS" if ok else "FAIL"), f"[{case}] {name}", detail if not ok else "")
 
 
+def skip(case, name, why):
+    results.append({"case": case, "name": name, "ok": True, "skipped": why})
+    log("SKIP", f"[{case}] {name}: {why}")
+
+
 def media(*p):
     return os.path.join(A.media, *p)
 
@@ -1087,6 +1095,95 @@ def t_stop():
     to_dashboard()
 
 
+def watch_progress(timeout=900):
+    """Reads the progress screen until the results show. One sample per read:
+    whole-batch percent, this video's percent, which file, and the time line."""
+    samples = []
+    end = time.time() + timeout
+    while time.time() < end:
+        t = screen()
+        if any(k in t for k in ("Space Saved", "Already Compressed", "trial limit")):
+            break
+        overall = re.search(r"(\d{1,3})\s*% Complete", t)
+        video = re.search(r"This video:\s*(\d{1,3})\s*%", t)
+        count = re.search(r"Compressing \((\d+)/(\d+)\)", t)
+        samples.append({
+            "s": round(time.time() - end + timeout, 1),
+            "overall": int(overall.group(1)) if overall else None,
+            "video": int(video.group(1)) if video else None,
+            "file": f"{count.group(1)}/{count.group(2)}" if count else None,
+            "passed": "Time passed" in t,
+            "left": bool(re.search(r"(few seconds|less than a minute|about \d+ (min|h)\b[^|]*?) left", t, re.I)),
+        })
+        time.sleep(0.5)
+    return samples
+
+
+def went_back(values):
+    """Drops in the percentage that the next reading confirms (a single odd
+    OCR reading on macOS is not a drop; a real one stays down)."""
+    drops, high = [], -1
+    for i, v in enumerate(values):
+        if v < high and (i + 1 == len(values) or values[i + 1] < high):
+            drops.append(f"{high}% -> {v}%")
+        high = max(high, v)
+    return drops
+
+
+def brief(samples):
+    return " ".join(f"{s['s']}s:{s['overall']}%/{s['video']}%({s['file']})" for s in samples)[:1200]
+
+
+@step("progress-long")
+def t_progress_long():
+    name = "Long video: the percentage moves before it's done, never goes back, time passed and left show"
+    if not PROGRESS:
+        skip(32, name, "build without the progress screen that follows the work")
+        return
+    before = listing(DOWNLOADS)
+    compress_files(media("progress"), "long.mp4")
+    samples = watch_progress()
+    shown = wait_results()
+    out = new_outputs(before)
+    overall = [s["overall"] for s in samples if s["overall"] is not None]
+    moving = [v for v in overall if 0 < v < 100]
+    drops = went_back(overall)
+    p = check_video(os.path.join(DOWNLOADS, "long.mp4"), 1280, 720) if "long.mp4" in out else ["missing"]
+    record(32, name,
+           len(set(moving)) >= 3 and not drops and any(s["passed"] for s in samples)
+           and any(s["left"] for s in samples) and not p and number(shown["Videos Compressed"]) == 1,
+           f"percent readings {len(overall)}, distinct between 0 and 100: {sorted(set(moving))[:30]}, "
+           f"went back: {drops}, time passed shown: {any(s['passed'] for s in samples)}, "
+           f"time left shown: {any(s['left'] for s in samples)}, output: {p}, results: {shown}; {brief(samples)}")
+    to_dashboard()
+
+
+@step("progress-batch")
+def t_progress_batch():
+    name = "Mixed batch (one long video, 9 small photos): the percentage follows the work, not the file count"
+    if not PROGRESS:
+        skip(33, name, "build without the progress screen that follows the work")
+        return
+    before = listing(DOWNLOADS)
+    compress_files(media("progress-batch"), "a-long.mp4")
+    samples = watch_progress()
+    shown = wait_results()
+    out = new_outputs(before)
+    # The video is about 98% of the work. While it encodes, the batch percent
+    # must track the video's own percent (by file count it would be ~45 points
+    # off: about 5% if the video goes first, about 95% if it goes last)
+    mid = [s for s in samples if s["video"] is not None and s["overall"] is not None and 20 <= s["video"] <= 80]
+    off = [f"batch {s['overall']}% vs video {s['video']}%" for s in mid if abs(s["overall"] - s["video"]) > 12]
+    drops = went_back([s["overall"] for s in samples if s["overall"] is not None])
+    photos = (number(shown["Images Compressed"]) or 0) + (number(shown["Files Copied"]) or 0)
+    record(33, name,
+           len(mid) >= 2 and not off and not drops and "a-long.mp4" in out
+           and number(shown["Videos Compressed"]) == 1 and photos == 9,
+           f"readings while the video was 20-80% done: {len(mid)}, off by more than 12 points: {off}, "
+           f"went back: {drops}, results: {shown}; {brief(samples)}")
+    to_dashboard()
+
+
 @step("settings")
 def t_settings():
     before = listing(DOWNLOADS)
@@ -1215,7 +1312,7 @@ def t_deactivate():
     record(19, "Deactivate frees the device (back to Free)", ok, ui.screen_text()[:300])
 
 
-STEPS = [t_launch, t_free_limit, t_images, t_videos, t_phone, t_folder, t_folder_limit, t_scan_stop,
+STEPS = [t_launch, t_free_limit, t_images, t_videos, t_progress_long, t_progress_batch, t_phone, t_folder, t_folder_limit, t_scan_stop,
          t_stop, t_settings, t_trial, t_license, t_deactivate]
 only = [s for s in A.only.split(",") if s]
 
@@ -1248,12 +1345,17 @@ with open(os.path.join(A.out, "results.json"), "w", encoding="utf-8") as f:
 summary = os.environ.get("GITHUB_STEP_SUMMARY")
 if summary:
     with open(summary, "a", encoding="utf-8") as f:
-        f.write(f"### {'macOS' if IS_MAC else 'Windows'} end-to-end{' / ' + A.shard if A.shard else ''} ({sum(r['ok'] for r in results)}/{len(results)} passed)\n\n")
+        ran = [r for r in results if not r.get("skipped")]
+        f.write(f"### {'macOS' if IS_MAC else 'Windows'} end-to-end{' / ' + A.shard if A.shard else ''} ({sum(r['ok'] for r in ran)}/{len(ran)} passed)\n\n")
         f.write("| Case | Check | Result |\n|---|---|---|\n")
         for r in results:
+            if r.get("skipped"):
+                f.write(f"| {r['case']} | {r['name']} | ➖ {r['skipped']} |\n")
+                continue
             detail = "" if r["ok"] else " — " + r["detail"].replace("|", "/").replace("\n", " ")[:300]
             f.write(f"| {r['case']} | {r['name']} | {'✅' if r['ok'] else '❌' + detail} |\n")
         f.write("\n")
 failed = [r for r in results if not r["ok"]]
-log(f"{len(results) - len(failed)}/{len(results)} passed")
-sys.exit(1 if failed or not results else 0)
+ran = [r for r in results if not r.get("skipped")]
+log(f"{len(ran) - len(failed)}/{len(ran)} passed")
+sys.exit(1 if failed or not ran else 0)

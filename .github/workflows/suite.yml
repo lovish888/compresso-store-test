@@ -1,6 +1,6 @@
 name: Test suite
 
-# The full end-to-end suite (tests/e2e/e2e.py, 31 cases in 5 shards) on the
+# The full end-to-end suite (tests/e2e/e2e.py, 33 cases in 5 shards) on the
 # website MSI, the Microsoft Store MSIX and the Mac DMG, each on clean runners.
 # Packages come from package/<msi|store|mac>/ (encrypted, the LICENSE_KEY
 # secret is the password); the MSI and DMG fall back to the live downloads.
@@ -33,6 +33,11 @@ on:
         type: boolean
         required: false
         default: true
+      progress:
+        description: The build has the progress screen that follows the work (cases 32-33 run; skipped otherwise)
+        type: boolean
+        required: false
+        default: false
       mac_signed:
         description: The Mac package in the repo is a release build (signed, notarized, universal), so case 30 runs
         type: boolean
@@ -77,8 +82,8 @@ jobs:
       SHARD: ${{ matrix.shard }}
       # What each shard runs, and the test media it needs (the license shard
       # uses up the free trial first, so Pro is tested on a used-up trial)
-      STEPS: ${{ fromJSON('{"images":"images,settings","videos":"videos","phone":"phone","folders":"free-limit,folder,folder-limit,scan-stop,stop","license":"trial,license,deactivate"}')[matrix.shard] }}
-      MEDIA: ${{ fromJSON('{"images":"images,settings","videos":"videos","phone":"phone","folders":"free-limit,album,huge,many,stop","license":"one,pro"}')[matrix.shard] }}
+      STEPS: ${{ fromJSON('{"images":"images,settings","videos":"videos,progress-long,progress-batch","phone":"phone","folders":"free-limit,folder,folder-limit,scan-stop,stop","license":"trial,license,deactivate"}')[matrix.shard] }}
+      MEDIA: ${{ fromJSON('{"images":"images,settings","videos":"videos,progress","phone":"phone","folders":"free-limit,album,huge,many,stop","license":"one,pro"}')[matrix.shard] }}
     steps:
       - uses: actions/checkout@v4
 
@@ -194,6 +199,7 @@ jobs:
       - name: Cases through the UI (${{ matrix.shard }})
         env:
           E2E_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+          E2E_PROGRESS: ${{ inputs.progress }}
           PYTHONIOENCODING: utf-8
         run: |
           python tests/e2e/e2e.py --app $env:APP_EXE --media C:\e2e --out "$env:GITHUB_WORKSPACE\out" --ffmpeg $env:FFMPEG --mediainfo $env:MEDIAINFO --version $env:VERSION --only "$env:STEPS" --shard "$env:KIND $env:SHARD"
@@ -228,7 +234,7 @@ jobs:
       matrix:
         include:
           - { shard: images, steps: "images,settings", media: "images,settings" }
-          - { shard: videos, steps: "videos", media: "videos" }
+          - { shard: videos, steps: "videos,progress-long,progress-batch", media: "videos,progress" }
           - { shard: phone, steps: "phone", media: "phone" }
           - { shard: folders, steps: "free-limit,folder,folder-limit,scan-stop,stop", media: "free-limit,album,huge,many,stop" }
           - { shard: license, steps: "trial,license,deactivate", media: "one,pro" }
@@ -309,6 +315,7 @@ jobs:
       - name: Cases through the UI (${{ matrix.shard }})
         env:
           E2E_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+          E2E_PROGRESS: ${{ inputs.progress }}
         run: |
           python3 tests/e2e/e2e.py --app "$APP" --media "$HOME/e2e-media" --out "$GITHUB_WORKSPACE/out" --ffmpeg "$FFMPEG" --mediainfo "$MEDIAINFO" --version "$VERSION" --only "${{ matrix.steps }}" --shard "$SHARD"
 
